@@ -58,7 +58,18 @@ pub struct BlockerStore {
 
 impl BlockerStore {
     pub fn load() -> Self {
-        Self::load_from(Self::resolve_config_path())
+        let config_path = Self::resolve_config_path();
+        if !config_path.exists() {
+            if let Some(legacy_path) = Self::resolve_legacy_config_path() {
+                if legacy_path.exists() {
+                    if let Some(parent) = config_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::copy(&legacy_path, &config_path);
+                }
+            }
+        }
+        Self::load_from(config_path)
     }
 
     pub fn load_from(config_path: PathBuf) -> Self {
@@ -231,6 +242,11 @@ impl BlockerStore {
         } else {
             PathBuf::from("lockbox-config.json")
         }
+    }
+
+    fn resolve_legacy_config_path() -> Option<PathBuf> {
+        ProjectDirs::from("org", "siteblocker", "SiteBlocker")
+            .map(|dirs| dirs.config_dir().join("config.json"))
     }
 }
 
