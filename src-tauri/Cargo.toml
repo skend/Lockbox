@@ -1,13 +1,13 @@
 [package]
-name = "siteblocker"
+name = "lockbox"
 version = "0.1.1"
-description = "Cross-platform system-wide website blocker with password-protected settings"
-authors = ["SiteBlocker Contributors"]
+description = "Cross-platform website and app blocker with password-protected settings"
+authors = ["Lockbox Contributors"]
 license = "MIT"
 edition = "2021"
 
 [lib]
-name = "siteblocker_lib"
+name = "lockbox_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -226,10 +226,10 @@ impl BlockerStore {
     }
 
     fn resolve_config_path() -> PathBuf {
-        if let Some(dirs) = ProjectDirs::from("org", "siteblocker", "SiteBlocker") {
+        if let Some(dirs) = ProjectDirs::from("org", "lockbox", "Lockbox") {
             dirs.config_dir().join("config.json")
         } else {
-            PathBuf::from("siteblocker-config.json")
+            PathBuf::from("lockbox-config.json")
         }
     }
 }

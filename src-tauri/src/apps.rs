@@ -8,7 +8,7 @@ use std::os::windows::process::CommandExt;
 /// - "/Applications/Telegram.app" -> Some("Telegram")
 /// - "Telegram.app"               -> Some("Telegram")
 /// - "Discord.exe"                -> Some("Discord")
-/// - "SiteBlocker"                -> None (cannot block self)
+/// - "Lockbox"                    -> None (cannot block self)
 pub fn normalize_app_name(raw: &str) -> Option<String> {
     let mut text = raw.trim().trim_matches('"').trim_matches('\'').trim();
     if text.is_empty() {
@@ -36,7 +36,7 @@ pub fn normalize_app_name(raw: &str) -> Option<String> {
     }
 
     let cleaned_lower = cleaned.to_ascii_lowercase();
-    if cleaned_lower == "siteblocker" {
+    if cleaned_lower == "lockbox" {
         return None;
     }
 
@@ -148,8 +148,8 @@ mod tests {
             normalize_app_name("  Google Chrome  "),
             Some("Google Chrome".into())
         );
-        assert_eq!(normalize_app_name("SiteBlocker"), None);
-        assert_eq!(normalize_app_name("siteblocker.app"), None);
+        assert_eq!(normalize_app_name("Lockbox"), None);
+        assert_eq!(normalize_app_name("lockbox.app"), None);
         assert_eq!(normalize_app_name(""), None);
         assert_eq!(normalize_app_name("bad;rm -rf /"), None);
     }

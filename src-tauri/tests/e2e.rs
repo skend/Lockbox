@@ -1,4 +1,4 @@
-use siteblocker_lib::{apps, hosts, store::BlockerStore};
+use lockbox_lib::{apps, hosts, store::BlockerStore};
 use std::fs;
 use std::path::PathBuf;
 
@@ -153,7 +153,7 @@ fn e2e_real_process_termination() {
         "dummy process should still be running"
     );
 
-    // Terminate via SiteBlocker's real app blocker
+    // Terminate via Lockbox's real app blocker
     apps::terminate_all(&[short_name]);
 
     // Wait up to 2 seconds for termination

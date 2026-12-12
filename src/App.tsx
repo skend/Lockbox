@@ -339,7 +339,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <div>
-          <h1>SiteBlocker</h1>
+          <h1>Lockbox</h1>
           <p className="subtitle">{buildSubtitle()}</p>
         </div>
 
@@ -366,7 +366,7 @@ export default function App() {
 
       {availableUpdate && (
         <div className="banner banner-update">
-          <span>SiteBlocker v{availableUpdate.version} is available.</span>
+          <span>Lockbox v{availableUpdate.version} is available.</span>
           <button
             className="btn btn-primary"
             disabled={installingUpdate}
@@ -615,8 +615,8 @@ export default function App() {
           </>
         ) : (
           <>
-            SiteBlocker watches in the background and closes blocked apps
-            automatically (no admin password needed). Keep SiteBlocker running
+            Lockbox watches in the background and closes blocked apps
+            automatically (no admin password needed). Keep Lockbox running
             for app blocking to stay active.
           </>
         )}

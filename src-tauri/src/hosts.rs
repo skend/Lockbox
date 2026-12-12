@@ -3,8 +3,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-const START_MARKER: &str = "# >>> SiteBlocker START";
-const END_MARKER: &str = "# <<< SiteBlocker END";
+const START_MARKER: &str = "# >>> Lockbox START";
+const END_MARKER: &str = "# <<< Lockbox END";
+const LEGACY_START_MARKER: &str = "# >>> SiteBlocker START";
+const LEGACY_END_MARKER: &str = "# <<< SiteBlocker END";
 
 /// Returns the platform-specific hosts file path.
 pub fn hosts_file_path() -> PathBuf {
@@ -83,7 +85,7 @@ fn expanded_hosts(domain: &str) -> Vec<String> {
 }
 
 /// Builds the updated hosts file content while preserving all user/OS entries outside
-/// SiteBlocker's marker block.
+/// Lockbox's marker block (also cleaning any legacy SiteBlocker marker block).
 pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) -> String {
     let line_ending = if existing.contains("\r\n") {
         "\r\n"
@@ -96,11 +98,11 @@ pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) ->
 
     for line in existing.lines() {
         let trimmed = line.trim();
-        if trimmed == START_MARKER {
+        if trimmed == START_MARKER || trimmed == LEGACY_START_MARKER {
             inside_block = true;
             continue;
         }
-        if trimmed == END_MARKER {
+        if trimmed == END_MARKER || trimmed == LEGACY_END_MARKER {
             inside_block = false;
             continue;
         }
@@ -142,7 +144,7 @@ pub fn apply_hosts(domains: &[String], enabled: bool) -> Result<(), String> {
     let updated = build_hosts_content(&existing, domains, enabled);
 
     let temp_file = std::env::temp_dir().join(format!(
-        "siteblocker-hosts-{}.tmp",
+        "lockbox-hosts-{}.tmp",
         rand::random::<u64>()
     ));
     fs::write(&temp_file, updated)

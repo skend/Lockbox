@@ -56,8 +56,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
-          releaseName: "SiteBlocker v__VERSION__"
-          releaseBody: "See the assets below to download SiteBlocker for macOS, Windows, or Linux."
+          releaseName: "Lockbox v__VERSION__"
+          releaseBody: "See the assets below to download Lockbox for macOS, Windows, or Linux."
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

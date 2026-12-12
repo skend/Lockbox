@@ -246,7 +246,7 @@ pub fn run() {
             let _ = (window, event, &store_for_events);
         })
         .build(tauri::generate_context!())
-        .expect("error while building SiteBlocker");
+        .expect("error while building Lockbox");
 
     app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]
