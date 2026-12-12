@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedConfig {
     pub blocked_domains: Vec<String>,
+    #[serde(default)]
+    pub blocked_apps: Vec<String>,
     pub is_blocking_enabled: bool,
     pub is_password_enabled: bool,
     pub password_salt: Option<String>,
@@ -20,6 +22,7 @@ impl Default for PersistedConfig {
     fn default() -> Self {
         Self {
             blocked_domains: Vec::new(),
+            blocked_apps: Vec::new(),
             is_blocking_enabled: true,
             is_password_enabled: false,
             password_salt: None,
@@ -35,6 +38,8 @@ impl Default for PersistedConfig {
 pub struct PublicState {
     pub blocked_domains: Vec<String>,
     pub applied_domains: Vec<String>,
+    pub blocked_apps: Vec<String>,
+    pub applied_apps: Vec<String>,
     pub is_blocking_enabled: bool,
     pub is_password_enabled: bool,
     pub is_unlocked: bool,
@@ -45,6 +50,7 @@ pub struct PublicState {
 pub struct BlockerStore {
     pub config: PersistedConfig,
     pub applied_domains: Vec<String>,
+    pub applied_apps: Vec<String>,
     pub applied_blocking_enabled: bool,
     pub is_unlocked: bool,
     config_path: PathBuf,
@@ -59,12 +65,14 @@ impl BlockerStore {
             .unwrap_or_default();
 
         let applied_domains = config.blocked_domains.clone();
+        let applied_apps = config.blocked_apps.clone();
         let applied_blocking_enabled = config.is_blocking_enabled;
         let is_unlocked = !config.is_password_enabled;
 
         Self {
             config,
             applied_domains,
+            applied_apps,
             applied_blocking_enabled,
             is_unlocked,
             config_path,
@@ -76,7 +84,7 @@ impl BlockerStore {
     }
 
     /// While locked, changes are only permitted if they are strictly additive:
-    /// blocking state is unchanged and no already-applied domain is removed.
+    /// blocking state is unchanged and no already-applied domain or app is removed.
     pub fn can_apply(&self) -> bool {
         if self.can_edit() {
             return true;
@@ -86,29 +94,49 @@ impl BlockerStore {
                 .applied_domains
                 .iter()
                 .all(|d| self.config.blocked_domains.contains(d))
+            && self
+                .applied_apps
+                .iter()
+                .all(|a| self.config.blocked_apps.contains(a))
     }
 
     pub fn can_remove_domain(&self, domain: &str) -> bool {
         if self.can_edit() {
             return true;
         }
-        // Allow fixing typos on newly added (not yet applied) domains while locked.
         !self.applied_domains.iter().any(|d| d == domain)
+    }
+
+    pub fn can_remove_app(&self, app: &str) -> bool {
+        if self.can_edit() {
+            return true;
+        }
+        !self.applied_apps.iter().any(|a| a.eq_ignore_ascii_case(app))
+    }
+
+    pub fn has_pending_hosts_changes(&self) -> bool {
+        let domains_changed = self.config.blocked_domains != self.applied_domains;
+        let toggle_affects_hosts = self.config.is_blocking_enabled != self.applied_blocking_enabled
+            && (!self.config.blocked_domains.is_empty() || !self.applied_domains.is_empty());
+        domains_changed || toggle_affects_hosts
     }
 
     pub fn has_pending_changes(&self) -> bool {
         self.config.blocked_domains != self.applied_domains
+            || self.config.blocked_apps != self.applied_apps
             || self.config.is_blocking_enabled != self.applied_blocking_enabled
     }
 
     pub fn mark_applied(&mut self) -> Result<(), String> {
         self.applied_domains = self.config.blocked_domains.clone();
+        self.applied_apps = self.config.blocked_apps.clone();
         self.applied_blocking_enabled = self.config.is_blocking_enabled;
         self.save()
     }
 
     pub fn discard_changes(&mut self) {
         self.config.blocked_domains = self.applied_domains.clone();
+        self.config.blocked_apps = self.applied_apps.clone();
         self.config.is_blocking_enabled = self.applied_blocking_enabled;
     }
 
@@ -116,6 +144,8 @@ impl BlockerStore {
         PublicState {
             blocked_domains: self.config.blocked_domains.clone(),
             applied_domains: self.applied_domains.clone(),
+            blocked_apps: self.config.blocked_apps.clone(),
+            applied_apps: self.applied_apps.clone(),
             is_blocking_enabled: self.config.is_blocking_enabled,
             is_password_enabled: self.config.is_password_enabled,
             is_unlocked: self.is_unlocked,
@@ -133,6 +163,7 @@ impl BlockerStore {
         }
         let persisted = PersistedConfig {
             blocked_domains: self.applied_domains.clone(),
+            blocked_apps: self.applied_apps.clone(),
             is_blocking_enabled: self.applied_blocking_enabled,
             is_password_enabled: self.config.is_password_enabled,
             password_salt: self.config.password_salt.clone(),
@@ -233,6 +264,7 @@ mod tests {
         let mut store = BlockerStore {
             config: PersistedConfig::default(),
             applied_domains: vec![],
+            applied_apps: vec![],
             applied_blocking_enabled: true,
             is_unlocked: true,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test.json"),
@@ -240,11 +272,30 @@ mod tests {
 
         assert!(!store.has_pending_changes());
         store.config.blocked_domains.push("reddit.com".into());
+        store.config.blocked_apps.push("Telegram".into());
         assert!(store.has_pending_changes());
+        assert!(store.has_pending_hosts_changes());
 
         store.discard_changes();
         assert!(!store.has_pending_changes());
         assert!(store.config.blocked_domains.is_empty());
+        assert!(store.config.blocked_apps.is_empty());
+    }
+
+    #[test]
+    fn app_only_changes_do_not_require_hosts_write() {
+        let mut store = BlockerStore {
+            config: PersistedConfig::default(),
+            applied_domains: vec![],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            is_unlocked: true,
+            config_path: PathBuf::from("/tmp/siteblocker-unused-test3.json"),
+        };
+
+        store.config.blocked_apps.push("Telegram".into());
+        assert!(store.has_pending_changes());
+        assert!(!store.has_pending_hosts_changes());
     }
 
     #[test]
@@ -252,6 +303,7 @@ mod tests {
         let mut store = BlockerStore {
             config: PersistedConfig {
                 blocked_domains: vec!["reddit.com".into()],
+                blocked_apps: vec!["Telegram".into()],
                 is_blocking_enabled: true,
                 is_password_enabled: true,
                 password_salt: Some("salt".into()),
@@ -259,6 +311,7 @@ mod tests {
                 auto_update_enabled: false,
             },
             applied_domains: vec!["reddit.com".into()],
+            applied_apps: vec!["Telegram".into()],
             applied_blocking_enabled: true,
             is_unlocked: false,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test2.json"),
@@ -266,14 +319,17 @@ mod tests {
 
         assert!(!store.can_edit());
         assert!(!store.can_remove_domain("reddit.com"));
+        assert!(!store.can_remove_app("Telegram"));
 
-        // Adding a new domain while locked is allowed and can be applied
+        // Adding a new domain or app while locked is allowed and can be applied
         store.config.blocked_domains.push("youtube.com".into());
+        store.config.blocked_apps.push("Discord".into());
         assert!(store.can_remove_domain("youtube.com"));
+        assert!(store.can_remove_app("Discord"));
         assert!(store.can_apply());
 
-        // Removing an already-applied domain would not be applyable while locked
-        store.config.blocked_domains.retain(|d| d != "reddit.com");
+        // Removing an already-applied app would not be applyable while locked
+        store.config.blocked_apps.retain(|a| a != "Telegram");
         assert!(!store.can_apply());
     }
 }

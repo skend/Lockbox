@@ -6,6 +6,8 @@ import { relaunch } from "@tauri-apps/plugin-process";
 interface BlockerState {
   blockedDomains: string[];
   appliedDomains: string[];
+  blockedApps: string[];
+  appliedApps: string[];
   isBlockingEnabled: boolean;
   isPasswordEnabled: boolean;
   isUnlocked: boolean;
@@ -13,12 +15,15 @@ interface BlockerState {
   autoUpdateEnabled: boolean;
 }
 
+type ActiveTab = "websites" | "apps";
 type ModalMode = null | "set-password" | "unlock" | "disable-password";
 
 export default function App() {
   const [state, setState] = useState<BlockerState>({
     blockedDomains: [],
     appliedDomains: [],
+    blockedApps: [],
+    appliedApps: [],
     isBlockingEnabled: true,
     isPasswordEnabled: false,
     isUnlocked: true,
@@ -26,7 +31,9 @@ export default function App() {
     autoUpdateEnabled: false,
   });
 
+  const [activeTab, setActiveTab] = useState<ActiveTab>("websites");
   const [urlInput, setUrlInput] = useState("");
+  const [appInput, setAppInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -122,6 +129,36 @@ export default function App() {
     }
   }
 
+  async function handleAddApp(e: FormEvent) {
+    e.preventDefault();
+    if (!appInput.trim() || busy) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("add_app", {
+        rawInput: appInput,
+      });
+      setState(next);
+      setAppInput("");
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleRemoveApp(app: string) {
+    const isApplied = state.appliedApps.some(
+      (a) => a.toLowerCase() === app.toLowerCase()
+    );
+    const canRemove = canEdit || !isApplied;
+    if (!canRemove || busy) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("remove_app", { app });
+      setState(next);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   async function handleToggleBlocking(enabled: boolean) {
     if (!canEdit || busy) return;
     clearFeedback();
@@ -142,7 +179,7 @@ export default function App() {
     try {
       const next = await invoke<BlockerState>("apply_changes");
       setState(next);
-      setStatus("Changes applied system-wide.");
+      setStatus("Changes applied.");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -279,21 +316,31 @@ export default function App() {
     }
   }
 
-  const count = state.blockedDomains.length;
-  const activeBlocking = state.isBlockingEnabled && count > 0;
+  const siteCount = state.blockedDomains.length;
+  const appCount = state.blockedApps.length;
+  const totalCount = siteCount + appCount;
+  const activeBlocking = state.isBlockingEnabled && totalCount > 0;
+
+  function buildSubtitle() {
+    if (totalCount === 0) return "No websites or apps blocked yet";
+    const parts: string[] = [];
+    if (siteCount > 0) {
+      parts.push(`${siteCount} ${siteCount === 1 ? "site" : "sites"}`);
+    }
+    if (appCount > 0) {
+      parts.push(`${appCount} ${appCount === 1 ? "app" : "apps"}`);
+    }
+    return state.isBlockingEnabled
+      ? `Blocking ${parts.join(" & ")}`
+      : `Paused (${parts.join(" & ")} saved)`;
+  }
 
   return (
     <div className="app">
       <header className="header">
         <div>
           <h1>SiteBlocker</h1>
-          <p className="subtitle">
-            {count === 0
-              ? "No sites in blocklist"
-              : state.isBlockingEnabled
-                ? `Blocking ${count} ${count === 1 ? "site" : "sites"} across all browsers`
-                : `Paused (${count} ${count === 1 ? "site" : "sites"} saved)`}
-          </p>
+          <p className="subtitle">{buildSubtitle()}</p>
         </div>
 
         <div className="header-actions">
@@ -332,8 +379,8 @@ export default function App() {
 
       {state.isPasswordEnabled && !state.isUnlocked && (
         <div className="banner banner-locked">
-          Settings are locked. You can still add new sites, but unlocking is
-          required to remove blocked sites or change settings.
+          Settings are locked. You can still add new sites or apps, but
+          unlocking is required to remove items or change settings.
         </div>
       )}
 
@@ -361,10 +408,10 @@ export default function App() {
 
       <section className="card row-between">
         <div>
-          <h2>Block Listed Websites</h2>
+          <h2>Blocking Active</h2>
           <p className="hint">
-            Applies system-wide to Chrome, Safari, Firefox, Edge, and all other
-            browsers.
+            Blocks listed websites across all browsers and automatically quits
+            listed apps.
           </p>
         </div>
         <label className="switch">
@@ -379,56 +426,133 @@ export default function App() {
       </section>
 
       <section className="card">
-        <h2>Blocked URLs / Domains</h2>
-        <form className="add-form" onSubmit={handleAddDomain}>
-          <input
-            type="text"
-            placeholder="e.g. youtube.com or https://reddit.com"
-            value={urlInput}
-            disabled={busy}
-            onChange={(e) => setUrlInput(e.target.value)}
-          />
+        <div className="tabs">
           <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={busy || !urlInput.trim()}
+            type="button"
+            className={`tab ${activeTab === "websites" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("websites")}
           >
-            Add
+            Websites ({siteCount})
           </button>
-        </form>
-
-        <div className="domain-list">
-          {state.blockedDomains.length === 0 ? (
-            <div className="empty-state">No blocked websites yet.</div>
-          ) : (
-            state.blockedDomains.map((domain) => {
-              const isPending = !state.appliedDomains.includes(domain);
-              const canRemove = canEdit || isPending;
-              return (
-                <div className="domain-row" key={domain}>
-                  <div className="domain-info">
-                    <span className="domain-name">{domain}</span>
-                    {isPending && (
-                      <span className="pill pill-pending">Pending</span>
-                    )}
-                  </div>
-                  <button
-                    className="btn-icon"
-                    disabled={!canRemove || busy}
-                    onClick={() => handleRemoveDomain(domain)}
-                    title={
-                      canRemove
-                        ? `Remove ${domain}`
-                        : "Unlock settings to remove blocked sites"
-                    }
-                  >
-                    Remove
-                  </button>
-                </div>
-              );
-            })
-          )}
+          <button
+            type="button"
+            className={`tab ${activeTab === "apps" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("apps")}
+          >
+            Apps ({appCount})
+          </button>
         </div>
+
+        {activeTab === "websites" ? (
+          <>
+            <form className="add-form" onSubmit={handleAddDomain}>
+              <input
+                type="text"
+                placeholder="e.g. youtube.com or https://reddit.com"
+                value={urlInput}
+                disabled={busy}
+                onChange={(e) => setUrlInput(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy || !urlInput.trim()}
+              >
+                Add
+              </button>
+            </form>
+
+            <div className="domain-list">
+              {state.blockedDomains.length === 0 ? (
+                <div className="empty-state">No blocked websites yet.</div>
+              ) : (
+                state.blockedDomains.map((domain) => {
+                  const isPending = !state.appliedDomains.includes(domain);
+                  const canRemove = canEdit || isPending;
+                  return (
+                    <div className="domain-row" key={domain}>
+                      <div className="domain-info">
+                        <span className="domain-name">{domain}</span>
+                        {isPending && (
+                          <span className="pill pill-pending">Pending</span>
+                        )}
+                      </div>
+                      <button
+                        className="btn-icon"
+                        disabled={!canRemove || busy}
+                        onClick={() => handleRemoveDomain(domain)}
+                        title={
+                          canRemove
+                            ? `Remove ${domain}`
+                            : "Unlock settings to remove blocked sites"
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <form className="add-form" onSubmit={handleAddApp}>
+              <input
+                type="text"
+                placeholder="e.g. Telegram, Discord, Slack"
+                value={appInput}
+                disabled={busy}
+                onChange={(e) => setAppInput(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy || !appInput.trim()}
+              >
+                Add
+              </button>
+            </form>
+
+            <div className="domain-list">
+              {state.blockedApps.length === 0 ? (
+                <div className="empty-state">
+                  No blocked apps yet. Add an app name (like Telegram or
+                  Discord) to close it automatically in the background.
+                </div>
+              ) : (
+                state.blockedApps.map((app) => {
+                  const isPending = !state.appliedApps.some(
+                    (a) => a.toLowerCase() === app.toLowerCase()
+                  );
+                  const canRemove = canEdit || isPending;
+                  return (
+                    <div className="domain-row" key={app}>
+                      <div className="domain-info">
+                        <span className="domain-name">{app}</span>
+                        {isPending && (
+                          <span className="pill pill-pending">Pending</span>
+                        )}
+                      </div>
+                      <button
+                        className="btn-icon"
+                        disabled={!canRemove || busy}
+                        onClick={() => handleRemoveApp(app)}
+                        title={
+                          canRemove
+                            ? `Remove ${app}`
+                            : "Unlock settings to remove blocked apps"
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
       </section>
 
       <section className="card row-between">
@@ -482,10 +606,20 @@ export default function App() {
       )}
 
       <footer className="footer">
-        Add or remove as many sites as you want, then click{" "}
-        <strong>Apply Changes</strong> once to update your system hosts file. If
-        Chrome still loads a blocked site, disable{" "}
-        <strong>Use secure DNS</strong> in Chrome Security settings.
+        {activeTab === "websites" ? (
+          <>
+            Add or remove sites, then click <strong>Apply Changes</strong> once
+            to update your system hosts file. If Chrome still loads a blocked
+            site, disable <strong>Use secure DNS</strong> in Chrome Security
+            settings.
+          </>
+        ) : (
+          <>
+            SiteBlocker watches in the background and closes blocked apps
+            automatically (no admin password needed). Keep SiteBlocker running
+            for app blocking to stay active.
+          </>
+        )}
       </footer>
 
       {modalMode && (

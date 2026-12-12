@@ -1,11 +1,13 @@
+mod apps;
 mod hosts;
 mod store;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use store::{BlockerStore, PublicState};
-use tauri::State;
+use tauri::{Manager, State};
 
-struct AppState(Mutex<BlockerStore>);
+struct AppState(Arc<Mutex<BlockerStore>>);
 
 #[tauri::command]
 fn get_state(state: State<'_, AppState>) -> Result<PublicState, String> {
@@ -39,6 +41,42 @@ fn remove_domain(domain: String, state: State<'_, AppState>) -> Result<PublicSta
 }
 
 #[tauri::command]
+fn add_app(raw_input: String, state: State<'_, AppState>) -> Result<PublicState, String> {
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let app = apps::normalize_app_name(&raw_input)
+        .ok_or_else(|| "Enter a valid app name (e.g. Telegram, Discord, Slack).".to_string())?;
+    if store
+        .config
+        .blocked_apps
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&app))
+    {
+        return Err(format!("{} is already in your blocked apps list.", app));
+    }
+    store.config.blocked_apps.push(app);
+    store
+        .config
+        .blocked_apps
+        .sort_by_key(|a| a.to_ascii_lowercase());
+    Ok(store.public_state())
+}
+
+#[tauri::command]
+fn remove_app(app: String, state: State<'_, AppState>) -> Result<PublicState, String> {
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    if !store.can_remove_app(&app) {
+        return Err(
+            "Settings are locked. Unlock with your password to remove blocked apps.".to_string(),
+        );
+    }
+    store
+        .config
+        .blocked_apps
+        .retain(|a| !a.eq_ignore_ascii_case(&app));
+    Ok(store.public_state())
+}
+
+#[tauri::command]
 fn set_blocking_enabled(
     enabled: bool,
     state: State<'_, AppState>,
@@ -53,20 +91,30 @@ fn set_blocking_enabled(
 
 #[tauri::command]
 async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String> {
-    let (domains, enabled) = {
+    let (domains, apps_list, enabled, needs_hosts_write) = {
         let store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
         if !store.can_apply() {
             return Err("Settings are locked. Unlock with your password first.".to_string());
         }
         (
             store.config.blocked_domains.clone(),
+            store.config.blocked_apps.clone(),
             store.config.is_blocking_enabled,
+            store.has_pending_hosts_changes(),
         )
     };
 
-    tauri::async_runtime::spawn_blocking(move || hosts::apply_hosts(&domains, enabled))
-        .await
-        .map_err(|e| format!("Task failed: {}", e))??;
+    if needs_hosts_write {
+        tauri::async_runtime::spawn_blocking(move || hosts::apply_hosts(&domains, enabled))
+            .await
+            .map_err(|e| format!("Task failed: {}", e))??;
+    }
+
+    if enabled && !apps_list.is_empty() {
+        let apps_for_kill = apps_list.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || apps::terminate_all(&apps_for_kill))
+            .await;
+    }
 
     let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
     store.mark_applied()?;
@@ -134,16 +182,45 @@ fn set_auto_update_enabled(
     Ok(store.public_state())
 }
 
+fn spawn_app_watcher(shared: Arc<Mutex<BlockerStore>>) {
+    std::thread::spawn(move || loop {
+        let apps_to_block = {
+            if let Ok(store) = shared.lock() {
+                if store.applied_blocking_enabled && !store.applied_apps.is_empty() {
+                    Some(store.applied_apps.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(list) = apps_to_block {
+            apps::terminate_all(&list);
+        }
+
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let shared_store = Arc::new(Mutex::new(BlockerStore::load()));
+    spawn_app_watcher(Arc::clone(&shared_store));
+
+    let store_for_events = Arc::clone(&shared_store);
+
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState(Mutex::new(BlockerStore::load())))
+        .manage(AppState(shared_store))
         .invoke_handler(tauri::generate_handler![
             get_state,
             add_domain,
             remove_domain,
+            add_app,
+            remove_app,
             set_blocking_enabled,
             apply_changes,
             discard_changes,
@@ -153,6 +230,39 @@ pub fn run() {
             lock,
             set_auto_update_enabled
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SiteBlocker");
+        .on_window_event(move |window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let keep_watching = store_for_events
+                    .lock()
+                    .map(|s| s.applied_blocking_enabled && !s.applied_apps.is_empty())
+                    .unwrap_or(false);
+                if keep_watching {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event, &store_for_events);
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building SiteBlocker");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }
