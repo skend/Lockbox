@@ -58,6 +58,6 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Lockbox v__VERSION__"
           releaseBody: "See the assets below to download Lockbox for macOS, Windows, or Linux."
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
