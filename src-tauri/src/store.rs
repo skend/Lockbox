@@ -58,7 +58,10 @@ pub struct BlockerStore {
 
 impl BlockerStore {
     pub fn load() -> Self {
-        let config_path = Self::resolve_config_path();
+        Self::load_from(Self::resolve_config_path())
+    }
+
+    pub fn load_from(config_path: PathBuf) -> Self {
         let config = fs::read_to_string(&config_path)
             .ok()
             .and_then(|s| serde_json::from_str::<PersistedConfig>(&s).ok())

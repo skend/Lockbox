@@ -52,46 +52,84 @@ pub fn normalize_app_name(raw: &str) -> Option<String> {
 
 /// Terminates all matching running processes for every app in the list.
 pub fn terminate_all(apps: &[String]) {
+    if apps.is_empty() {
+        return;
+    }
+    #[cfg(unix)]
+    terminate_all_unix(apps);
+
+    #[cfg(target_os = "windows")]
     for app in apps {
-        terminate_app(app);
+        terminate_app_windows(app);
     }
 }
 
-#[cfg(target_os = "macos")]
-fn terminate_app(app_name: &str) {
-    // 1. Exact case-insensitive process name match (e.g. "Telegram")
-    let _ = Command::new("pkill").args(["-ix", app_name]).output();
+/// Checks whether a process command line matches a blocked app name.
+/// Matches either:
+/// - macOS `.app` bundle path: `/<app>.app/Contents/MacOS/...` (case-insensitive)
+/// - Exact executable basename of argv[0]: e.g. `/usr/bin/telegram` or `Telegram`
+#[cfg(any(unix, test))]
+pub fn command_matches_app(args: &str, app_name: &str) -> bool {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
 
-    // 2. Match macOS .app bundle path (catches apps whose binary name differs from .app name)
-    let pattern = format!("/{}.app/Contents/MacOS/", escape_regex(app_name));
-    let _ = Command::new("pkill").args(["-if", &pattern]).output();
+    let lower_args = trimmed.to_ascii_lowercase();
+    let lower_app = app_name.to_ascii_lowercase();
+
+    // 1. macOS .app bundle path match (handles spaces in app names like "Google Chrome.app")
+    let bundle_marker = format!("/{}.app/contents/macos/", lower_app);
+    if lower_args.contains(&bundle_marker) {
+        return true;
+    }
+
+    // 2. Exact basename match on argv[0] (first whitespace-separated token)
+    if let Some(first_token) = lower_args.split_whitespace().next() {
+        let basename = first_token.rsplit('/').next().unwrap_or(first_token);
+        if basename == lower_app {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[cfg(unix)]
+fn terminate_all_unix(apps: &[String]) {
+    let output = match Command::new("ps").args(["-ax", "-o", "pid=,args="]).output() {
+        Ok(out) if out.status.success() => out,
+        _ => return,
+    };
+
+    let my_pid = std::process::id();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    for line in stdout.lines() {
+        let trimmed = line.trim_start();
+        let Some((pid_str, args)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid {
+            continue;
+        }
+        if apps.iter().any(|app| command_matches_app(args, app)) {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
-fn terminate_app(app_name: &str) {
+fn terminate_app_windows(app_name: &str) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let image = format!("{}.exe", app_name);
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", &image])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-}
-
-#[cfg(target_os = "linux")]
-fn terminate_app(app_name: &str) {
-    let _ = Command::new("pkill").args(["-ix", app_name]).output();
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn escape_regex(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '.' | '+' | '*' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -117,7 +155,16 @@ mod tests {
     }
 
     #[test]
-    fn escapes_regex_metacharacters() {
-        assert_eq!(escape_regex("C++ App 2.0"), r"C\+\+ App 2\.0");
+    fn matches_bundle_and_binary_names() {
+        assert!(command_matches_app(
+            "/Applications/Telegram.app/Contents/MacOS/Telegram",
+            "Telegram"
+        ));
+        assert!(command_matches_app(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag",
+            "Google Chrome"
+        ));
+        assert!(command_matches_app("/usr/bin/telegram --minimized", "Telegram"));
+        assert!(!command_matches_app("/usr/bin/vim telegram-notes.txt", "Telegram"));
     }
 }

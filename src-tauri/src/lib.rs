@@ -1,6 +1,6 @@
-mod apps;
-mod hosts;
-mod store;
+pub mod apps;
+pub mod hosts;
+pub mod store;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
