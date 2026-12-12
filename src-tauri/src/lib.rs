@@ -5,7 +5,9 @@ pub mod store;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use store::{BlockerStore, PublicState};
-use tauri::{Manager, State};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+use tauri::State;
 
 struct AppState(Arc<Mutex<BlockerStore>>);
 

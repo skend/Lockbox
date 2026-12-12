@@ -129,7 +129,7 @@ fn e2e_hosts_file_roundtrip() {
 #[cfg(unix)]
 #[test]
 fn e2e_real_process_termination() {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -139,11 +139,14 @@ fn e2e_real_process_termination() {
     let _ = fs::remove_dir_all(&bundle_dir);
     fs::create_dir_all(&macos_dir).expect("failed to create temp bundle dir");
 
+    // Use a tiny shell script (not a symlink to /bin/sleep, since Ubuntu's uutils
+    // coreutils rejects mismatched argv[0] names).
     let dummy_bin = macos_dir.join(&short_name);
-    symlink("/bin/sleep", &dummy_bin).expect("failed to symlink /bin/sleep for test");
+    fs::write(&dummy_bin, "#!/bin/sh\nsleep 30\n").expect("failed to write dummy script");
+    fs::set_permissions(&dummy_bin, fs::Permissions::from_mode(0o755))
+        .expect("failed to chmod dummy script");
 
     let mut child = Command::new(&dummy_bin)
-        .arg("30")
         .spawn()
         .expect("failed to spawn dummy process");
 
