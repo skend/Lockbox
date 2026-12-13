@@ -8,6 +8,26 @@ const END_MARKER: &str = "# <<< Lockbox END";
 const LEGACY_START_MARKER: &str = "# >>> SiteBlocker START";
 const LEGACY_END_MARKER: &str = "# <<< SiteBlocker END";
 
+// Google's official SafeSearch VIP (forcesafesearch.google.com)
+const GOOGLE_SAFESEARCH_IPV4: &str = "216.239.38.120";
+const GOOGLE_SAFESEARCH_IPV6: &str = "2001:4860:4802:32::78";
+const GOOGLE_SAFESEARCH_DOMAINS: &[&str] = &[
+    "google.com",
+    "google.co.uk",
+    "google.ca",
+    "google.com.au",
+    "google.de",
+    "google.fr",
+    "google.es",
+    "google.it",
+    "google.nl",
+    "google.co.in",
+    "google.co.jp",
+    "google.com.br",
+    "google.ie",
+    "google.co.nz",
+];
+
 /// Returns the platform-specific hosts file path.
 pub fn hosts_file_path() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -86,7 +106,12 @@ fn expanded_hosts(domain: &str) -> Vec<String> {
 
 /// Builds the updated hosts file content while preserving all user/OS entries outside
 /// Lockbox's marker block (also cleaning any legacy SiteBlocker marker block).
-pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) -> String {
+pub fn build_hosts_content(
+    existing: &str,
+    domains: &[String],
+    enabled: bool,
+    force_safe_search: bool,
+) -> String {
     let line_ending = if existing.contains("\r\n") {
         "\r\n"
     } else {
@@ -115,20 +140,36 @@ pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) ->
         cleaned.pop();
     }
 
-    if enabled && !domains.is_empty() {
+    let has_blocked_domains = enabled && !domains.is_empty();
+    if has_blocked_domains || force_safe_search {
         if !cleaned.is_empty() {
             cleaned.push(String::new());
         }
         cleaned.push(START_MARKER.to_string());
         let mut seen = HashSet::new();
-        for domain in domains {
-            for host in expanded_hosts(domain) {
-                if seen.insert(host.clone()) {
-                    cleaned.push(format!("0.0.0.0 {}", host));
-                    cleaned.push(format!("::0 {}", host));
+
+        if has_blocked_domains {
+            for domain in domains {
+                for host in expanded_hosts(domain) {
+                    if seen.insert(host.clone()) {
+                        cleaned.push(format!("0.0.0.0 {}", host));
+                        cleaned.push(format!("::0 {}", host));
+                    }
                 }
             }
         }
+
+        if force_safe_search {
+            for domain in GOOGLE_SAFESEARCH_DOMAINS {
+                for host in expanded_hosts(domain) {
+                    if seen.insert(host.clone()) {
+                        cleaned.push(format!("{} {}", GOOGLE_SAFESEARCH_IPV4, host));
+                        cleaned.push(format!("{} {}", GOOGLE_SAFESEARCH_IPV6, host));
+                    }
+                }
+            }
+        }
+
         cleaned.push(END_MARKER.to_string());
     }
 
@@ -138,10 +179,14 @@ pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) ->
 }
 
 /// Writes the updated hosts file using native OS privilege elevation and flushes DNS.
-pub fn apply_hosts(domains: &[String], enabled: bool) -> Result<(), String> {
+pub fn apply_hosts(
+    domains: &[String],
+    enabled: bool,
+    force_safe_search: bool,
+) -> Result<(), String> {
     let hosts_path = hosts_file_path();
     let existing = fs::read_to_string(&hosts_path).unwrap_or_default();
-    let updated = build_hosts_content(&existing, domains, enabled);
+    let updated = build_hosts_content(&existing, domains, enabled, force_safe_search);
 
     let temp_file = std::env::temp_dir().join(format!(
         "lockbox-hosts-{}.tmp",
@@ -277,15 +322,21 @@ mod tests {
         let existing = "127.0.0.1 localhost\n::1 localhost\n";
         let domains = vec!["reddit.com".to_string()];
 
-        let blocked = build_hosts_content(existing, &domains, true);
+        let blocked = build_hosts_content(existing, &domains, true, false);
         assert!(blocked.contains("127.0.0.1 localhost"));
         assert!(blocked.contains("0.0.0.0 reddit.com"));
         assert!(blocked.contains("::0 reddit.com"));
         assert!(blocked.contains("0.0.0.0 www.reddit.com"));
         assert!(blocked.contains("::0 www.reddit.com"));
+        assert!(!blocked.contains(GOOGLE_SAFESEARCH_IPV4));
 
-        let unblocked = build_hosts_content(&blocked, &domains, false);
+        let with_safe = build_hosts_content(&blocked, &domains, true, true);
+        assert!(with_safe.contains("216.239.38.120 google.com"));
+        assert!(with_safe.contains("2001:4860:4802:32::78 www.google.com"));
+
+        let unblocked = build_hosts_content(&with_safe, &domains, false, false);
         assert!(!unblocked.contains("reddit.com"));
+        assert!(!unblocked.contains("google.com"));
         assert!(unblocked.contains("127.0.0.1 localhost"));
     }
 }

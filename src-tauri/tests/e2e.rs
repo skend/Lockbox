@@ -104,7 +104,7 @@ fn e2e_hosts_file_roundtrip() {
     ];
 
     let existing = fs::read_to_string(&hosts_path).unwrap();
-    let blocked = hosts::build_hosts_content(&existing, &domains, true);
+    let blocked = hosts::build_hosts_content(&existing, &domains, true, true);
     fs::write(&hosts_path, &blocked).unwrap();
 
     let on_disk = fs::read_to_string(&hosts_path).unwrap();
@@ -113,15 +113,18 @@ fn e2e_hosts_file_roundtrip() {
     assert!(on_disk.contains("::0 youtube.com"));
     assert!(on_disk.contains("0.0.0.0 www.youtube.com"));
     assert!(on_disk.contains("0.0.0.0 reddit.com"));
+    assert!(on_disk.contains("216.239.38.120 google.com"));
+    assert!(on_disk.contains("2001:4860:4802:32::78 www.google.com"));
 
-    // Disable blocking and verify original entries remain intact
-    let unblocked = hosts::build_hosts_content(&on_disk, &domains, false);
+    // Disable blocking and SafeSearch, verify original entries remain intact
+    let unblocked = hosts::build_hosts_content(&on_disk, &domains, false, false);
     fs::write(&hosts_path, &unblocked).unwrap();
 
     let cleaned = fs::read_to_string(&hosts_path).unwrap();
     assert!(cleaned.contains("10.0.0.5 myserver.local"));
     assert!(!cleaned.contains("youtube.com"));
     assert!(!cleaned.contains("reddit.com"));
+    assert!(!cleaned.contains("google.com"));
 
     let _ = fs::remove_file(&hosts_path);
 }

@@ -9,6 +9,8 @@ interface BlockerState {
   blockedApps: string[];
   appliedApps: string[];
   isBlockingEnabled: boolean;
+  forceSafeSearch: boolean;
+  appliedForceSafeSearch: boolean;
   isPasswordEnabled: boolean;
   isUnlocked: boolean;
   hasPendingChanges: boolean;
@@ -25,6 +27,8 @@ export default function App() {
     blockedApps: [],
     appliedApps: [],
     isBlockingEnabled: true,
+    forceSafeSearch: false,
+    appliedForceSafeSearch: false,
     isPasswordEnabled: false,
     isUnlocked: true,
     hasPendingChanges: false,
@@ -164,6 +168,20 @@ export default function App() {
     clearFeedback();
     try {
       const next = await invoke<BlockerState>("set_blocking_enabled", {
+        enabled,
+      });
+      setState(next);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleToggleSafeSearch(enabled: boolean) {
+    const canToggle = canEdit || enabled || !state.appliedForceSafeSearch;
+    if (!canToggle || busy) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("set_force_safe_search", {
         enabled,
       });
       setState(next);
@@ -553,6 +571,28 @@ export default function App() {
             </div>
           </>
         )}
+      </section>
+
+      <section className="card row-between">
+        <div>
+          <h2>Force Google SafeSearch</h2>
+          <p className="hint">
+            Locks Google SafeSearch on across all browsers and Incognito.
+            Requires your password to turn off.
+          </p>
+        </div>
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={state.forceSafeSearch}
+            disabled={
+              busy ||
+              (!canEdit && state.forceSafeSearch && state.appliedForceSafeSearch)
+            }
+            onChange={(e) => handleToggleSafeSearch(e.target.checked)}
+          />
+          <span className="slider" />
+        </label>
       </section>
 
       <section className="card row-between">

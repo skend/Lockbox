@@ -11,6 +11,8 @@ pub struct PersistedConfig {
     #[serde(default)]
     pub blocked_apps: Vec<String>,
     pub is_blocking_enabled: bool,
+    #[serde(default)]
+    pub force_safe_search: bool,
     pub is_password_enabled: bool,
     pub password_salt: Option<String>,
     pub password_hash: Option<String>,
@@ -24,6 +26,7 @@ impl Default for PersistedConfig {
             blocked_domains: Vec::new(),
             blocked_apps: Vec::new(),
             is_blocking_enabled: true,
+            force_safe_search: false,
             is_password_enabled: false,
             password_salt: None,
             password_hash: None,
@@ -41,6 +44,8 @@ pub struct PublicState {
     pub blocked_apps: Vec<String>,
     pub applied_apps: Vec<String>,
     pub is_blocking_enabled: bool,
+    pub force_safe_search: bool,
+    pub applied_force_safe_search: bool,
     pub is_password_enabled: bool,
     pub is_unlocked: bool,
     pub has_pending_changes: bool,
@@ -52,6 +57,7 @@ pub struct BlockerStore {
     pub applied_domains: Vec<String>,
     pub applied_apps: Vec<String>,
     pub applied_blocking_enabled: bool,
+    pub applied_force_safe_search: bool,
     pub is_unlocked: bool,
     config_path: PathBuf,
 }
@@ -81,6 +87,7 @@ impl BlockerStore {
         let applied_domains = config.blocked_domains.clone();
         let applied_apps = config.blocked_apps.clone();
         let applied_blocking_enabled = config.is_blocking_enabled;
+        let applied_force_safe_search = config.force_safe_search;
         let is_unlocked = !config.is_password_enabled;
 
         Self {
@@ -88,6 +95,7 @@ impl BlockerStore {
             applied_domains,
             applied_apps,
             applied_blocking_enabled,
+            applied_force_safe_search,
             is_unlocked,
             config_path,
         }
@@ -97,13 +105,24 @@ impl BlockerStore {
         !self.config.is_password_enabled || self.is_unlocked
     }
 
+    /// While locked, SafeSearch can be turned ON (or toggled back off if not yet applied),
+    /// but cannot be turned OFF once applied.
+    pub fn can_set_force_safe_search(&self, enabled: bool) -> bool {
+        if self.can_edit() || enabled {
+            return true;
+        }
+        !self.applied_force_safe_search
+    }
+
     /// While locked, changes are only permitted if they are strictly additive:
-    /// blocking state is unchanged and no already-applied domain or app is removed.
+    /// blocking state is unchanged, SafeSearch is not weakened, and no already-applied
+    /// domain or app is removed.
     pub fn can_apply(&self) -> bool {
         if self.can_edit() {
             return true;
         }
         self.config.is_blocking_enabled == self.applied_blocking_enabled
+            && (self.config.force_safe_search || !self.applied_force_safe_search)
             && self
                 .applied_domains
                 .iter()
@@ -130,21 +149,24 @@ impl BlockerStore {
 
     pub fn has_pending_hosts_changes(&self) -> bool {
         let domains_changed = self.config.blocked_domains != self.applied_domains;
+        let safe_search_changed = self.config.force_safe_search != self.applied_force_safe_search;
         let toggle_affects_hosts = self.config.is_blocking_enabled != self.applied_blocking_enabled
             && (!self.config.blocked_domains.is_empty() || !self.applied_domains.is_empty());
-        domains_changed || toggle_affects_hosts
+        domains_changed || safe_search_changed || toggle_affects_hosts
     }
 
     pub fn has_pending_changes(&self) -> bool {
         self.config.blocked_domains != self.applied_domains
             || self.config.blocked_apps != self.applied_apps
             || self.config.is_blocking_enabled != self.applied_blocking_enabled
+            || self.config.force_safe_search != self.applied_force_safe_search
     }
 
     pub fn mark_applied(&mut self) -> Result<(), String> {
         self.applied_domains = self.config.blocked_domains.clone();
         self.applied_apps = self.config.blocked_apps.clone();
         self.applied_blocking_enabled = self.config.is_blocking_enabled;
+        self.applied_force_safe_search = self.config.force_safe_search;
         self.save()
     }
 
@@ -152,6 +174,7 @@ impl BlockerStore {
         self.config.blocked_domains = self.applied_domains.clone();
         self.config.blocked_apps = self.applied_apps.clone();
         self.config.is_blocking_enabled = self.applied_blocking_enabled;
+        self.config.force_safe_search = self.applied_force_safe_search;
     }
 
     pub fn public_state(&self) -> PublicState {
@@ -161,6 +184,8 @@ impl BlockerStore {
             blocked_apps: self.config.blocked_apps.clone(),
             applied_apps: self.applied_apps.clone(),
             is_blocking_enabled: self.config.is_blocking_enabled,
+            force_safe_search: self.config.force_safe_search,
+            applied_force_safe_search: self.applied_force_safe_search,
             is_password_enabled: self.config.is_password_enabled,
             is_unlocked: self.is_unlocked,
             has_pending_changes: self.has_pending_changes(),
@@ -179,6 +204,7 @@ impl BlockerStore {
             blocked_domains: self.applied_domains.clone(),
             blocked_apps: self.applied_apps.clone(),
             is_blocking_enabled: self.applied_blocking_enabled,
+            force_safe_search: self.applied_force_safe_search,
             is_password_enabled: self.config.is_password_enabled,
             password_salt: self.config.password_salt.clone(),
             password_hash: self.config.password_hash.clone(),
@@ -285,6 +311,7 @@ mod tests {
             applied_domains: vec![],
             applied_apps: vec![],
             applied_blocking_enabled: true,
+            applied_force_safe_search: false,
             is_unlocked: true,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test.json"),
         };
@@ -308,6 +335,7 @@ mod tests {
             applied_domains: vec![],
             applied_apps: vec![],
             applied_blocking_enabled: true,
+            applied_force_safe_search: false,
             is_unlocked: true,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test3.json"),
         };
@@ -324,6 +352,7 @@ mod tests {
                 blocked_domains: vec!["reddit.com".into()],
                 blocked_apps: vec!["Telegram".into()],
                 is_blocking_enabled: true,
+                force_safe_search: false,
                 is_password_enabled: true,
                 password_salt: Some("salt".into()),
                 password_hash: Some("hash".into()),
@@ -332,6 +361,7 @@ mod tests {
             applied_domains: vec!["reddit.com".into()],
             applied_apps: vec!["Telegram".into()],
             applied_blocking_enabled: true,
+            applied_force_safe_search: false,
             is_unlocked: false,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test2.json"),
         };
@@ -339,6 +369,18 @@ mod tests {
         assert!(!store.can_edit());
         assert!(!store.can_remove_domain("reddit.com"));
         assert!(!store.can_remove_app("Telegram"));
+
+        // SafeSearch can be turned ON while locked, and applied
+        assert!(store.can_set_force_safe_search(true));
+        store.config.force_safe_search = true;
+        assert!(store.can_apply());
+
+        // Once applied, SafeSearch cannot be turned OFF while locked
+        store.applied_force_safe_search = true;
+        assert!(!store.can_set_force_safe_search(false));
+        store.config.force_safe_search = false;
+        assert!(!store.can_apply());
+        store.config.force_safe_search = true;
 
         // Adding a new domain or app while locked is allowed and can be applied
         store.config.blocked_domains.push("youtube.com".into());

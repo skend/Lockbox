@@ -92,8 +92,23 @@ fn set_blocking_enabled(
 }
 
 #[tauri::command]
+fn set_force_safe_search(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<PublicState, String> {
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    if !store.can_set_force_safe_search(enabled) {
+        return Err(
+            "Settings are locked. Unlock with your password to turn off SafeSearch.".to_string(),
+        );
+    }
+    store.config.force_safe_search = enabled;
+    Ok(store.public_state())
+}
+
+#[tauri::command]
 async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String> {
-    let (domains, apps_list, enabled, needs_hosts_write) = {
+    let (domains, apps_list, enabled, force_safe_search, needs_hosts_write) = {
         let store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
         if !store.can_apply() {
             return Err("Settings are locked. Unlock with your password first.".to_string());
@@ -102,14 +117,17 @@ async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String
             store.config.blocked_domains.clone(),
             store.config.blocked_apps.clone(),
             store.config.is_blocking_enabled,
+            store.config.force_safe_search,
             store.has_pending_hosts_changes(),
         )
     };
 
     if needs_hosts_write {
-        tauri::async_runtime::spawn_blocking(move || hosts::apply_hosts(&domains, enabled))
-            .await
-            .map_err(|e| format!("Task failed: {}", e))??;
+        tauri::async_runtime::spawn_blocking(move || {
+            hosts::apply_hosts(&domains, enabled, force_safe_search)
+        })
+        .await
+        .map_err(|e| format!("Task failed: {}", e))??;
     }
 
     if enabled && !apps_list.is_empty() {
@@ -224,6 +242,7 @@ pub fn run() {
             add_app,
             remove_app,
             set_blocking_enabled,
+            set_force_safe_search,
             apply_changes,
             discard_changes,
             enable_password,

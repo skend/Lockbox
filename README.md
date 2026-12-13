@@ -12,6 +12,7 @@ Most of us can't just step away from our computers—work, communication, and ev
 
 - **System-wide website blocking:** Blocks websites across Chrome, Safari, Firefox, Edge, Arc, and every other browser via your OS hosts file (IPv4 + IPv6, automatically covering both `domain.com` and `www.domain.com`) and flushes DNS.
 - **Cross-platform app blocking:** Add distracting desktop apps (like Telegram, Discord, or Slack) to the **Apps** tab and Lockbox's lightweight background watcher automatically closes them—no admin prompt needed.
+- **Force Google SafeSearch:** One toggle locks Google SafeSearch on across all browsers and Incognito windows (via Google's official SafeSearch VIP) and requires your password to turn off.
 - **Password-protected settings:** Lock your settings behind a password so you can't pause blocking or remove items on impulse (or hand the password to someone you trust).
 - **Add while locked:** Even when settings are locked, you can still add and apply new websites or apps without unlocking—so you can tighten your guardrails anytime without weakening existing ones.
 - **Batch changes:** Add or remove as many sites and apps as you want, then click **Apply Changes** once.
