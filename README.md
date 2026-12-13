@@ -1,22 +1,22 @@
 # Lockbox
 
-**Take back control of your screen — without paying for a subscription or checking into a $10,000 tech rehab.**
+**A free, open-source website and app blocker for macOS, Windows, and Linux.**
 
-We can't quit the internet cold turkey. Work, communication, and daily life all happen on the same glowing screens that quietly pull us into hours of digital escapism on YouTube, Reddit, social feeds, and endless rabbit holes. When willpower fades and every built-in browser blocker has an easy *"Ignore Limit"* escape hatch, good intentions turn into relapse.
+Most of us can't just step away from our computers—work, communication, and everyday life all happen on the same screens as our biggest distractions. When built-in limits are easy to dismiss and willpower runs thin, simple, enforceable boundaries make all the difference.
 
-**Lockbox** is a free, open-source, cross-platform desktop app (macOS, Windows, Linux) that lets you enforce your own **technology reintegration plan**—simple, hard-to-bypass guardrails that work across **every browser** on your machine.
+**Lockbox** helps you set clear guardrails for distracting websites and desktop apps, with optional password protection so your rules stick.
 
 ---
 
-## Why Lockbox?
+## Features
 
-- **Works across every browser — no loopholes.** Switching from Safari to Chrome, Firefox, Edge, or Arc won't get around your blocklist. Lockbox operates at the OS hosts level (IPv4 + IPv6, automatically covering both `domain.com` and `www.domain.com`) and flushes your DNS cache.
-- **Blocks desktop apps too.** Some apps (like Telegram or Discord) bypass DNS altogether. Add any app name to the **Apps** tab and Lockbox's lightweight background watcher automatically closes it across macOS, Windows, and Linux—no admin prompt needed.
-- **Built to prevent relapse.** Enable **Password Protection** to lock your settings so you can't pause blocking or remove sites in a moment of weakness—hand the password to a friend, partner, or accountability buddy.
-- **Lock-friendly additions.** Even while settings are locked, you can still **add and apply** new distracting sites the moment you notice a new compulsion—without ever being able to weaken your existing rules.
-- **Batch changes, one prompt.** Add or remove as many sites as you want, then click **Apply Changes** once to update your system hosts file.
-- **Lightweight, private, and free forever.** Built with [Tauri](https://tauri.app/) (Rust + React)—no accounts, no telemetry, no subscriptions, no $10,000 detox required.
-- **Opt-in auto-updates.** Disabled by default. Turn on automatic update checks (or click **Check Now**) to download and install signed updates straight from GitHub Releases.
+- **System-wide website blocking:** Blocks websites across Chrome, Safari, Firefox, Edge, Arc, and every other browser via your OS hosts file (IPv4 + IPv6, automatically covering both `domain.com` and `www.domain.com`) and flushes DNS.
+- **Cross-platform app blocking:** Add distracting desktop apps (like Telegram, Discord, or Slack) to the **Apps** tab and Lockbox's lightweight background watcher automatically closes them—no admin prompt needed.
+- **Password-protected settings:** Lock your settings behind a password so you can't pause blocking or remove items on impulse (or hand the password to someone you trust).
+- **Add while locked:** Even when settings are locked, you can still add and apply new websites or apps without unlocking—so you can tighten your guardrails anytime without weakening existing ones.
+- **Batch changes:** Add or remove as many sites and apps as you want, then click **Apply Changes** once.
+- **Lightweight, private, and free:** Built with [Tauri](https://tauri.app/) (Rust + React). No accounts, no tracking, no subscriptions.
+- **Opt-in auto-updates:** Disabled by default. Enable automatic update checks (or click **Check Now**) to install signed updates from GitHub Releases.
 
 ---
 
@@ -25,7 +25,7 @@ We can't quit the internet cold turkey. Work, communication, and daily life all 
 Grab the latest installer for **macOS**, **Windows**, or **Linux** from the [Releases](https://github.com/skend/Lockbox/releases/latest) page.
 
 ### macOS note (Gatekeeper)
-Because Lockbox is a free open-source project and not notarized with a paid Apple Developer certificate, macOS may show *"Lockbox.app is damaged and can't be opened"* after downloading from a browser. After dragging the app to `/Applications`, clear the browser quarantine flag once in Terminal:
+Because Lockbox is a free open-source project and not notarized with a paid Apple Developer certificate, macOS may show *"Lockbox.app is damaged and can't be opened"* after downloading from a browser. After dragging the app to `/Applications`, clear the quarantine flag once in Terminal:
 
 ```bash
 xattr -cr /Applications/Lockbox.app
@@ -71,10 +71,10 @@ cargo test
 2. Bump the version in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`.
 3. Push a version tag:
    ```bash
-   git tag v0.1.1
-   git push origin main v0.1.1
+   git tag v0.2.1
+   git push origin main v0.2.1
    ```
-4. Once the **Release** workflow finishes building macOS (Apple Silicon & Intel), Windows, and Linux installers plus `latest.json`, publish the draft release on GitHub.
+4. GitHub Actions builds and publishes macOS (Apple Silicon & Intel), Windows, and Linux installers plus `latest.json`.
 
 ---
 
