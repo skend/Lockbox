@@ -1,4 +1,6 @@
 pub mod apps;
+#[cfg(target_os = "macos")]
+pub mod helper;
 pub mod hosts;
 pub mod store;
 
@@ -110,6 +112,11 @@ fn set_force_safe_search(
 async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String> {
     let (domains, apps_list, enabled, force_safe_search, needs_hosts_write) = {
         let store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+        if store.is_break_active() {
+            return Err(
+                "A break is active. Wait for it to end before applying changes.".to_string(),
+            );
+        }
         if !store.can_apply() {
             return Err("Settings are locked. Unlock with your password first.".to_string());
         }
@@ -202,22 +209,190 @@ fn set_auto_update_enabled(
     Ok(store.public_state())
 }
 
+#[tauri::command]
+fn set_break_settings(
+    times_per_day: u32,
+    minutes: u32,
+    state: State<'_, AppState>,
+) -> Result<PublicState, String> {
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    if !store.can_edit() {
+        return Err("Settings are locked. Unlock with your password first.".to_string());
+    }
+    if times_per_day > 20 {
+        return Err("Daily breaks can be set to at most 20 per day.".to_string());
+    }
+    if times_per_day > 0 && !(1..=240).contains(&minutes) {
+        return Err("Break length must be between 1 and 240 minutes.".to_string());
+    }
+    store.config.breaks_per_day = times_per_day;
+    if times_per_day > 0 {
+        store.config.break_minutes = minutes;
+    }
+    store.save()?;
+    Ok(store.public_state())
+}
+
+/// Starts a daily break: consumes one of today's windows and lifts blocking
+/// (websites via the hosts file, apps via the watcher) until it expires.
+/// Available even while settings are locked — that's the point of the feature.
+#[tauri::command]
+async fn start_break(state: State<'_, AppState>) -> Result<PublicState, String> {
+    let (domains, force_safe_search) = {
+        let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+        store.begin_break(store::now_ms())?;
+        (store.applied_domains.clone(), store.applied_force_safe_search)
+    };
+
+    let lift = tauri::async_runtime::spawn_blocking(move || {
+        hosts::apply_hosts(&domains, false, force_safe_search)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e));
+
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    match lift {
+        Ok(Ok(())) => Ok(store.public_state()),
+        Ok(Err(hosts_err)) => {
+            // A cancelled admin prompt consumes nothing.
+            store.cancel_break_start();
+            Err(hosts_err)
+        }
+        Err(task_err) => {
+            store.cancel_break_start();
+            Err(task_err)
+        }
+    }
+}
+
+/// Ends the active break early. The window is still consumed for today.
+#[tauri::command]
+async fn end_break_early(state: State<'_, AppState>) -> Result<PublicState, String> {
+    let (domains, apps_list, enabled, force_safe_search) = {
+        let store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+        if !store.is_break_active() {
+            return Err("No break is currently active.".to_string());
+        }
+        (
+            store.applied_domains.clone(),
+            store.applied_apps.clone(),
+            store.applied_blocking_enabled,
+            store.applied_force_safe_search,
+        )
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        hosts::apply_hosts(&domains, enabled, force_safe_search)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))??;
+
+    if enabled && !apps_list.is_empty() {
+        let apps_for_kill = apps_list.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || apps::terminate_all(&apps_for_kill))
+            .await;
+    }
+
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    store.complete_break_end();
+    Ok(store.public_state())
+}
+
+enum WatcherAction {
+    /// Lift blocking for an active break (hosts write only; SafeSearch stays).
+    LiftBreak {
+        domains: Vec<String>,
+        force_safe_search: bool,
+    },
+    /// A break expired (or was left lifted): restore blocking and re-kill apps.
+    RestoreBlocking {
+        domains: Vec<String>,
+        apps_list: Vec<String>,
+        force_safe_search: bool,
+        enabled: bool,
+    },
+    KillApps(Vec<String>),
+    Nothing,
+}
+
+fn watcher_tick(shared: &Arc<Mutex<BlockerStore>>) -> WatcherAction {
+    let mut store = match shared.lock() {
+        Ok(store) => store,
+        Err(_) => return WatcherAction::Nothing,
+    };
+    let now = store::now_ms();
+
+    if let Some(until) = store.config.break_active_until {
+        if until > now {
+            if store.break_lift_applied {
+                return WatcherAction::Nothing;
+            }
+            return WatcherAction::LiftBreak {
+                domains: store.applied_domains.clone(),
+                force_safe_search: store.applied_force_safe_search,
+            };
+        }
+        // Break expired: restore blocking if we lifted it (or if the app was
+        // closed mid-break, flagged at startup). Retried each tick until the
+        // privileged write succeeds, so a cancelled prompt isn't silently ignored.
+        if store.break_lift_applied {
+            return WatcherAction::RestoreBlocking {
+                domains: store.applied_domains.clone(),
+                apps_list: store.applied_apps.clone(),
+                force_safe_search: store.applied_force_safe_search,
+                enabled: store.applied_blocking_enabled,
+            };
+        }
+        // Expired but never lifted: just clear the stale state.
+        store.complete_break_end();
+        return WatcherAction::Nothing;
+    }
+
+    if store.break_lift_applied {
+        return WatcherAction::RestoreBlocking {
+            domains: store.applied_domains.clone(),
+            apps_list: store.applied_apps.clone(),
+            force_safe_search: store.applied_force_safe_search,
+            enabled: store.applied_blocking_enabled,
+        };
+    }
+
+    if store.applied_blocking_enabled && !store.applied_apps.is_empty() {
+        return WatcherAction::KillApps(store.applied_apps.clone());
+    }
+    WatcherAction::Nothing
+}
+
 fn spawn_app_watcher(shared: Arc<Mutex<BlockerStore>>) {
     std::thread::spawn(move || loop {
-        let apps_to_block = {
-            if let Ok(store) = shared.lock() {
-                if store.applied_blocking_enabled && !store.applied_apps.is_empty() {
-                    Some(store.applied_apps.clone())
-                } else {
-                    None
+        match watcher_tick(&shared) {
+            WatcherAction::LiftBreak {
+                domains,
+                force_safe_search,
+            } => {
+                if hosts::apply_hosts(&domains, false, force_safe_search).is_ok() {
+                    if let Ok(mut store) = shared.lock() {
+                        store.break_lift_applied = true;
+                    }
                 }
-            } else {
-                None
             }
-        };
-
-        if let Some(list) = apps_to_block {
-            apps::terminate_all(&list);
+            WatcherAction::RestoreBlocking {
+                domains,
+                apps_list,
+                force_safe_search,
+                enabled,
+            } => {
+                if hosts::apply_hosts(&domains, enabled, force_safe_search).is_ok() {
+                    if let Ok(mut store) = shared.lock() {
+                        store.complete_break_end();
+                    }
+                    if enabled && !apps_list.is_empty() {
+                        apps::terminate_all(&apps_list);
+                    }
+                }
+            }
+            WatcherAction::KillApps(list) => apps::terminate_all(&list),
+            WatcherAction::Nothing => {}
         }
 
         std::thread::sleep(Duration::from_millis(1500));
@@ -249,7 +424,10 @@ pub fn run() {
             disable_password,
             unlock,
             lock,
-            set_auto_update_enabled
+            set_auto_update_enabled,
+            set_break_settings,
+            start_break,
+            end_break_early
         ])
         .on_window_event(move |window, event| {
             #[cfg(target_os = "macos")]

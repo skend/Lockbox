@@ -18,6 +18,16 @@ pub struct PersistedConfig {
     pub password_hash: Option<String>,
     #[serde(default)]
     pub auto_update_enabled: bool,
+    #[serde(default)]
+    pub breaks_per_day: u32,
+    #[serde(default)]
+    pub break_minutes: u32,
+    #[serde(default)]
+    pub breaks_used_date: Option<String>,
+    #[serde(default)]
+    pub breaks_used: u32,
+    #[serde(default)]
+    pub break_active_until: Option<i64>,
 }
 
 impl Default for PersistedConfig {
@@ -31,6 +41,11 @@ impl Default for PersistedConfig {
             password_salt: None,
             password_hash: None,
             auto_update_enabled: false,
+            breaks_per_day: 0,
+            break_minutes: 0,
+            breaks_used_date: None,
+            breaks_used: 0,
+            break_active_until: None,
         }
     }
 }
@@ -50,6 +65,12 @@ pub struct PublicState {
     pub is_unlocked: bool,
     pub has_pending_changes: bool,
     pub auto_update_enabled: bool,
+    pub breaks_per_day: u32,
+    pub break_minutes: u32,
+    pub breaks_used: u32,
+    pub breaks_left: u32,
+    pub break_active: bool,
+    pub break_ends_at_ms: Option<i64>,
 }
 
 pub struct BlockerStore {
@@ -59,6 +80,9 @@ pub struct BlockerStore {
     pub applied_blocking_enabled: bool,
     pub applied_force_safe_search: bool,
     pub is_unlocked: bool,
+    /// Runtime-only: whether the hosts file is currently lifted for an active
+    /// (or just-ended, not yet restored) break. Recomputed on startup.
+    pub break_lift_applied: bool,
     config_path: PathBuf,
 }
 
@@ -89,6 +113,14 @@ impl BlockerStore {
         let applied_blocking_enabled = config.is_blocking_enabled;
         let applied_force_safe_search = config.force_safe_search;
         let is_unlocked = !config.is_password_enabled;
+        // If a persisted break expiry is already in the past, the hosts file may
+        // still be lifted (app was closed mid-break). Flag it so the watcher
+        // restores blocking on its first tick.
+        let now = now_ms();
+        let break_lift_applied = config
+            .break_active_until
+            .map(|until| until <= now)
+            .unwrap_or(false);
 
         Self {
             config,
@@ -97,6 +129,7 @@ impl BlockerStore {
             applied_blocking_enabled,
             applied_force_safe_search,
             is_unlocked,
+            break_lift_applied,
             config_path,
         }
     }
@@ -147,6 +180,83 @@ impl BlockerStore {
         !self.applied_apps.iter().any(|a| a.eq_ignore_ascii_case(app))
     }
 
+    /// Daily break windows: on-demand, password-lock users get a fixed number
+    /// of short blocking-lift windows per day. Starting a break consumes one.
+    pub fn is_break_active_at(&self, now: i64) -> bool {
+        self.config
+            .break_active_until
+            .map(|until| until > now)
+            .unwrap_or(false)
+    }
+
+    pub fn is_break_active(&self) -> bool {
+        self.is_break_active_at(now_ms())
+    }
+
+    /// Breaks left today, accounting for the midnight rollover without mutating state.
+    pub fn breaks_left(&self) -> u32 {
+        if self.config.breaks_per_day == 0 {
+            return 0;
+        }
+        let used_today = if self.config.breaks_used_date.as_deref() == Some(today_string().as_str())
+        {
+            self.config.breaks_used
+        } else {
+            0
+        };
+        self.config.breaks_per_day.saturating_sub(used_today)
+    }
+
+    /// Starts a break: validates, consumes one of today's uses, and returns the
+    /// expiry timestamp (epoch ms). Persisted immediately so restarts can't
+    /// reset the quota or fake an expiry. The caller is responsible for lifting
+    /// the hosts file; `break_lift_applied` is set optimistically so the
+    /// watcher doesn't race the caller, and must be reverted via
+    /// `cancel_break_start` if the lift fails.
+    pub fn begin_break(&mut self, now: i64) -> Result<i64, String> {
+        if !self.config.is_password_enabled {
+            return Err("Daily breaks are available when password protection is enabled.".to_string());
+        }
+        if self.config.breaks_per_day == 0 || self.config.break_minutes == 0 {
+            return Err(
+                "Daily breaks aren't configured. Unlock settings to set them up.".to_string(),
+            );
+        }
+        if self.is_break_active_at(now) {
+            return Err("A break is already active.".to_string());
+        }
+        let today = today_string();
+        if self.config.breaks_used_date.as_deref() != Some(today.as_str()) {
+            self.config.breaks_used = 0;
+            self.config.breaks_used_date = Some(today);
+        }
+        if self.config.breaks_used >= self.config.breaks_per_day {
+            return Err("No breaks left today. Your quota resets at midnight.".to_string());
+        }
+        self.config.breaks_used += 1;
+        let ends_at = now + self.config.break_minutes as i64 * 60_000;
+        self.config.break_active_until = Some(ends_at);
+        self.break_lift_applied = true;
+        self.save()?;
+        Ok(ends_at)
+    }
+
+    /// Reverts an optimistic `begin_break` after a failed hosts lift, so a
+    /// cancelled admin prompt consumes nothing.
+    pub fn cancel_break_start(&mut self) {
+        self.config.breaks_used = self.config.breaks_used.saturating_sub(1);
+        self.config.break_active_until = None;
+        self.break_lift_applied = false;
+        let _ = self.save();
+    }
+
+    /// Clears the persisted break state once blocking has been restored.
+    pub fn complete_break_end(&mut self) {
+        self.config.break_active_until = None;
+        self.break_lift_applied = false;
+        let _ = self.save();
+    }
+
     pub fn has_pending_hosts_changes(&self) -> bool {
         let domains_changed = self.config.blocked_domains != self.applied_domains;
         let safe_search_changed = self.config.force_safe_search != self.applied_force_safe_search;
@@ -178,6 +288,14 @@ impl BlockerStore {
     }
 
     pub fn public_state(&self) -> PublicState {
+        let now = now_ms();
+        let break_active = self.is_break_active_at(now);
+        let breaks_used = if self.config.breaks_used_date.as_deref() == Some(today_string().as_str())
+        {
+            self.config.breaks_used
+        } else {
+            0
+        };
         PublicState {
             blocked_domains: self.config.blocked_domains.clone(),
             applied_domains: self.applied_domains.clone(),
@@ -190,6 +308,16 @@ impl BlockerStore {
             is_unlocked: self.is_unlocked,
             has_pending_changes: self.has_pending_changes(),
             auto_update_enabled: self.config.auto_update_enabled,
+            breaks_per_day: self.config.breaks_per_day,
+            break_minutes: self.config.break_minutes,
+            breaks_used,
+            breaks_left: self.breaks_left(),
+            break_active,
+            break_ends_at_ms: if break_active {
+                self.config.break_active_until
+            } else {
+                None
+            },
         }
     }
 
@@ -209,6 +337,11 @@ impl BlockerStore {
             password_salt: self.config.password_salt.clone(),
             password_hash: self.config.password_hash.clone(),
             auto_update_enabled: self.config.auto_update_enabled,
+            breaks_per_day: self.config.breaks_per_day,
+            break_minutes: self.config.break_minutes,
+            breaks_used_date: self.config.breaks_used_date.clone(),
+            breaks_used: self.config.breaks_used,
+            break_active_until: self.config.break_active_until,
         };
         let json = serde_json::to_string_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
@@ -282,6 +415,19 @@ fn generate_salt_hex() -> String {
     hex::encode(bytes)
 }
 
+/// Current unix time in milliseconds.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Local calendar date used for the daily break quota rollover.
+fn today_string() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
 fn hash_password(password: &str, salt: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(salt.as_bytes());
@@ -313,6 +459,7 @@ mod tests {
             applied_blocking_enabled: true,
             applied_force_safe_search: false,
             is_unlocked: true,
+            break_lift_applied: false,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test.json"),
         };
 
@@ -337,6 +484,7 @@ mod tests {
             applied_blocking_enabled: true,
             applied_force_safe_search: false,
             is_unlocked: true,
+            break_lift_applied: false,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test3.json"),
         };
 
@@ -357,12 +505,18 @@ mod tests {
                 password_salt: Some("salt".into()),
                 password_hash: Some("hash".into()),
                 auto_update_enabled: false,
+                breaks_per_day: 0,
+                break_minutes: 0,
+                breaks_used_date: None,
+                breaks_used: 0,
+                break_active_until: None,
             },
             applied_domains: vec!["reddit.com".into()],
             applied_apps: vec!["Telegram".into()],
             applied_blocking_enabled: true,
             applied_force_safe_search: false,
             is_unlocked: false,
+            break_lift_applied: false,
             config_path: PathBuf::from("/tmp/siteblocker-unused-test2.json"),
         };
 
@@ -392,5 +546,156 @@ mod tests {
         // Removing an already-applied app would not be applyable while locked
         store.config.blocked_apps.retain(|a| a != "Telegram");
         assert!(!store.can_apply());
+    }
+
+    #[test]
+    fn break_quota_consumption_and_rollover() {
+        let mut store = BlockerStore {
+            config: PersistedConfig {
+                is_password_enabled: true,
+                breaks_per_day: 2,
+                break_minutes: 10,
+                ..PersistedConfig::default()
+            },
+            applied_domains: vec!["reddit.com".into()],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            applied_force_safe_search: true,
+            is_unlocked: false,
+            break_lift_applied: false,
+            config_path: PathBuf::from("/tmp/lockbox-break-test.json"),
+        };
+        let now = now_ms();
+
+        // Starts a break, consumes one use, and sets a future expiry.
+        let ends_at = store.begin_break(now).expect("first break should start");
+        assert_eq!(ends_at, now + 10 * 60_000);
+        assert!(store.is_break_active_at(now));
+        assert!(store.break_lift_applied);
+        assert_eq!(store.breaks_left(), 1);
+
+        // Cannot start a second break while one is active.
+        assert!(store.begin_break(now + 1000).is_err());
+        assert_eq!(store.breaks_left(), 1);
+
+        // Once the break expires, the second window can be used.
+        let later = ends_at + 1;
+        assert!(!store.is_break_active_at(later));
+        store
+            .begin_break(later)
+            .expect("second break should start after expiry");
+        assert_eq!(store.breaks_left(), 0);
+
+        // Quota exhausted for today.
+        assert!(store.begin_break(later + 1000).is_err());
+    }
+
+    #[test]
+    fn break_requires_password_and_configuration() {
+        let mut store = BlockerStore {
+            config: PersistedConfig::default(),
+            applied_domains: vec![],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            applied_force_safe_search: false,
+            is_unlocked: true,
+            break_lift_applied: false,
+            config_path: PathBuf::from("/tmp/lockbox-break-test2.json"),
+        };
+
+        // Disabled by default (no password, no configuration).
+        assert!(store.begin_break(now_ms()).is_err());
+        assert_eq!(store.breaks_left(), 0);
+
+        // Enabled but not configured.
+        store.config.is_password_enabled = true;
+        store.config.breaks_per_day = 3;
+        assert!(store.begin_break(now_ms()).is_err());
+    }
+
+    #[test]
+    fn cancel_break_start_refunds_the_use() {
+        let mut store = BlockerStore {
+            config: PersistedConfig {
+                is_password_enabled: true,
+                breaks_per_day: 1,
+                break_minutes: 10,
+                ..PersistedConfig::default()
+            },
+            applied_domains: vec![],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            applied_force_safe_search: false,
+            is_unlocked: false,
+            break_lift_applied: false,
+            config_path: PathBuf::from("/tmp/lockbox-break-test3.json"),
+        };
+
+        store.begin_break(now_ms()).expect("break should start");
+        assert_eq!(store.breaks_left(), 0);
+
+        store.cancel_break_start();
+        assert!(!store.is_break_active());
+        assert!(!store.break_lift_applied);
+        assert_eq!(store.breaks_left(), 1);
+        assert!(store.begin_break(now_ms()).is_ok());
+    }
+
+    #[test]
+    fn break_state_persists_across_reload() {
+        let path = PathBuf::from("/tmp/lockbox-break-test4.json");
+        let _ = std::fs::remove_file(&path);
+
+        let mut store = BlockerStore {
+            config: PersistedConfig {
+                is_password_enabled: true,
+                breaks_per_day: 2,
+                break_minutes: 10,
+                ..PersistedConfig::default()
+            },
+            applied_domains: vec!["reddit.com".into()],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            applied_force_safe_search: false,
+            is_unlocked: false,
+            break_lift_applied: false,
+            config_path: path.clone(),
+        };
+        let ends_at = store.begin_break(now_ms()).expect("break should start");
+
+        // Reload: the active break survives, so a restart can't reset the quota.
+        let reloaded = BlockerStore::load_from(path.clone());
+        assert!(reloaded.is_break_active());
+        assert!(!reloaded.break_lift_applied);
+        assert_eq!(reloaded.config.break_active_until, Some(ends_at));
+        assert_eq!(reloaded.breaks_left(), 1);
+
+        // An expiry already in the past is flagged so blocking gets restored.
+        let now = now_ms();
+        let expired = BlockerStore {
+            config: PersistedConfig {
+                is_password_enabled: true,
+                breaks_per_day: 2,
+                break_minutes: 10,
+                breaks_used_date: Some("2000-01-01".into()),
+                breaks_used: 1,
+                break_active_until: Some(now - 1000),
+                ..PersistedConfig::default()
+            },
+            applied_domains: vec!["reddit.com".into()],
+            applied_apps: vec![],
+            applied_blocking_enabled: true,
+            applied_force_safe_search: false,
+            is_unlocked: false,
+            break_lift_applied: false,
+            config_path: path.clone(),
+        };
+        expired.save().expect("save should work");
+        let recovered = BlockerStore::load_from(path);
+        assert!(!recovered.is_break_active());
+        assert!(
+            recovered.break_lift_applied,
+            "expired break must be restored by the watcher"
+        );
     }
 }

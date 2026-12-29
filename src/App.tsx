@@ -15,6 +15,12 @@ interface BlockerState {
   isUnlocked: boolean;
   hasPendingChanges: boolean;
   autoUpdateEnabled: boolean;
+  breaksPerDay: number;
+  breakMinutes: number;
+  breaksUsed: number;
+  breaksLeft: number;
+  breakActive: boolean;
+  breakEndsAtMs: number | null;
 }
 
 type ActiveTab = "websites" | "apps";
@@ -33,6 +39,12 @@ export default function App() {
     isUnlocked: true,
     hasPendingChanges: false,
     autoUpdateEnabled: false,
+    breaksPerDay: 0,
+    breakMinutes: 0,
+    breaksUsed: 0,
+    breaksLeft: 0,
+    breakActive: false,
+    breakEndsAtMs: null,
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("websites");
@@ -51,6 +63,10 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [confirmInput, setConfirmInput] = useState("");
   const [modalError, setModalError] = useState<string | null>(null);
+
+  const [breakTimesInput, setBreakTimesInput] = useState("");
+  const [breakMinutesInput, setBreakMinutesInput] = useState("");
+  const [, setBreakTick] = useState(0);
 
   const canEdit = !state.isPasswordEnabled || state.isUnlocked;
 
@@ -93,6 +109,38 @@ export default function App() {
       })
       .catch((err) => setError(String(err)));
   }, [checkForUpdates]);
+
+  // Keep break setting inputs in sync with the backend state.
+  useEffect(() => {
+    setBreakTimesInput(state.breaksPerDay > 0 ? String(state.breaksPerDay) : "");
+    setBreakMinutesInput(
+      state.breakMinutes > 0 ? String(state.breakMinutes) : ""
+    );
+  }, [state.breaksPerDay, state.breakMinutes]);
+
+  // While a break is active, tick the countdown each second and poll the
+  // backend so the UI switches over as soon as blocking is restored.
+  useEffect(() => {
+    if (!state.breakActive) return;
+    const id = setInterval(() => {
+      setBreakTick((t) => t + 1);
+      invoke<BlockerState>("get_state")
+        .then(setState)
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(id);
+  }, [state.breakActive]);
+
+  function formatBreakRemaining() {
+    if (!state.breakEndsAtMs) return "0:00";
+    const total = Math.max(
+      0,
+      Math.ceil((state.breakEndsAtMs - Date.now()) / 1000)
+    );
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
+  }
 
   function clearFeedback() {
     setError(null);
@@ -233,6 +281,51 @@ export default function App() {
       if (enabled) {
         void checkForUpdates(true);
       }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleSaveBreakSettings() {
+    if (busy) return;
+    clearFeedback();
+    const timesPerDay = parseInt(breakTimesInput, 10) || 0;
+    const minutes = parseInt(breakMinutesInput, 10) || 0;
+    try {
+      const next = await invoke<BlockerState>("set_break_settings", {
+        timesPerDay,
+        minutes,
+      });
+      setState(next);
+      setStatus(
+        timesPerDay > 0
+          ? `Daily breaks set: ${timesPerDay} × ${minutes} min.`
+          : "Daily breaks disabled."
+      );
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleStartBreak() {
+    if (busy || state.breakActive || state.breaksLeft <= 0) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("start_break");
+      setState(next);
+      setStatus("Break started. Blocking is lifted until the timer ends.");
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleEndBreak() {
+    if (busy || !state.breakActive) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("end_break_early");
+      setState(next);
+      setStatus("Break ended. Blocking restored.");
     } catch (err) {
       setError(String(err));
     }
@@ -402,6 +495,16 @@ export default function App() {
         </div>
       )}
 
+      {state.breakActive && (
+        <div className="banner banner-break">
+          <span>
+            {state.breakEndsAtMs && state.breakEndsAtMs - Date.now() > 0
+              ? `Break active — blocking is temporarily lifted for the next ${formatBreakRemaining()}.`
+              : "Break over — restoring blocking…"}
+          </span>
+        </div>
+      )}
+
       {state.hasPendingChanges && (
         <div className="banner banner-pending">
           <span>You have unapplied changes.</span>
@@ -415,7 +518,12 @@ export default function App() {
             </button>
             <button
               className="btn btn-primary"
-              disabled={busy}
+              disabled={busy || state.breakActive}
+              title={
+                state.breakActive
+                  ? "Wait for the active break to end before applying changes."
+                  : undefined
+              }
               onClick={handleApplyChanges}
             >
               {busy ? "Applying..." : "Apply Changes"}
@@ -593,6 +701,89 @@ export default function App() {
           />
           <span className="slider" />
         </label>
+      </section>
+
+      <section className="card row-between">
+        <div>
+          <h2>Daily Breaks</h2>
+          <p className="hint">
+            {canEdit
+              ? "On-demand windows that lift blocking for a few minutes. Starting one uses it, even if you end it early."
+              : `Configured for ${state.breaksPerDay} × ${state.breakMinutes} min per day. Starting one uses it, even if you end it early.`}
+          </p>
+        </div>
+        {state.breakActive ? (
+          <div className="break-controls">
+            <span className="break-countdown">
+              {state.breakEndsAtMs && state.breakEndsAtMs - Date.now() > 0
+                ? `Break ends in ${formatBreakRemaining()}`
+                : "Restoring blocking…"}
+            </span>
+            <button
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={handleEndBreak}
+            >
+              End break now
+            </button>
+          </div>
+        ) : (
+          <div className="break-controls">
+            {canEdit && (
+              <>
+                <label className="break-field">
+                  Times/day
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    placeholder="e.g. 2"
+                    value={breakTimesInput}
+                    disabled={busy}
+                    onChange={(e) => setBreakTimesInput(e.target.value)}
+                  />
+                </label>
+                <label className="break-field">
+                  Minutes
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    placeholder="e.g. 10"
+                    value={breakMinutesInput}
+                    disabled={busy}
+                    onChange={(e) => setBreakMinutesInput(e.target.value)}
+                  />
+                </label>
+                <button
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={handleSaveBreakSettings}
+                >
+                  Save
+                </button>
+              </>
+            )}
+            <button
+              className="btn btn-primary"
+              disabled={busy || state.breaksLeft <= 0}
+              title={
+                state.breaksLeft <= 0
+                  ? state.breaksPerDay <= 0
+                    ? "Daily breaks aren't configured."
+                    : "No breaks left today. Your quota resets at midnight."
+                  : undefined
+              }
+              onClick={handleStartBreak}
+            >
+              {state.breaksPerDay <= 0
+                ? "Breaks not set up"
+                : state.breaksLeft > 0
+                  ? `Start ${state.breakMinutes}-min break (${state.breaksLeft} left)`
+                  : "No breaks left today"}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="card row-between">

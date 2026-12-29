@@ -11,10 +11,12 @@ Most of us can't just step away from our computers—work, communication, and ev
 ## Features
 
 - **System-wide website blocking:** Blocks websites across Chrome, Safari, Firefox, Edge, Arc, and every other browser via your OS hosts file (IPv4 + IPv6, automatically covering both `domain.com` and `www.domain.com`) and flushes DNS.
+- **One-time admin approval (macOS):** Lockbox installs a small privileged helper daemon the first time it changes your hosts file, so applying changes, break windows, and automatic restores happen silently—no admin password on every change. (Windows and Linux still show a privilege prompt per change.)
 - **Cross-platform app blocking:** Add distracting desktop apps (like Telegram, Discord, or Slack) to the **Apps** tab and Lockbox's lightweight background watcher automatically closes them—no admin prompt needed.
 - **Force Google SafeSearch:** One toggle locks Google SafeSearch on across all browsers and Incognito windows (via Google's official SafeSearch VIP) and requires your password to turn off.
 - **Password-protected settings:** Lock your settings behind a password so you can't pause blocking or remove items on impulse (or hand the password to someone you trust).
 - **Add while locked:** Even when settings are locked, you can still add and apply new websites or apps without unlocking—so you can tighten your guardrails anytime without weakening existing ones.
+- **Daily break windows:** Set a quota (e.g. 2 breaks × 10 minutes per day) and start one on demand—even while settings are locked. Blocking lifts for the window, SafeSearch stays on, and blocking restores automatically when the timer ends. Each window is consumed on start, and your quota survives app restarts.
 - **Batch changes:** Add or remove as many sites and apps as you want, then click **Apply Changes** once.
 - **Lightweight, private, and free:** Built with [Tauri](https://tauri.app/) (Rust + React). No accounts, no tracking, no subscriptions.
 - **Opt-in auto-updates:** Disabled by default. Enable automatic update checks (or click **Check Now**) to install signed updates from GitHub Releases.

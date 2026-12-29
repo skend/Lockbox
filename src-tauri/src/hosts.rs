@@ -179,6 +179,12 @@ pub fn build_hosts_content(
 }
 
 /// Writes the updated hosts file using native OS privilege elevation and flushes DNS.
+///
+/// On macOS, a one-time-installed privileged helper daemon is preferred: the
+/// app sends the update over a local socket with no admin prompt. Only when
+/// the helper is unavailable does this fall back to per-op elevation, and that
+/// fallback also (re)installs the helper — so the admin prompt is needed just
+/// once, not on every change.
 pub fn apply_hosts(
     domains: &[String],
     enabled: bool,
@@ -188,25 +194,45 @@ pub fn apply_hosts(
     let existing = fs::read_to_string(&hosts_path).unwrap_or_default();
     let updated = build_hosts_content(&existing, domains, enabled, force_safe_search);
 
-    let temp_file = std::env::temp_dir().join(format!(
-        "lockbox-hosts-{}.tmp",
-        rand::random::<u64>()
-    ));
-    fs::write(&temp_file, updated)
-        .map_err(|e| format!("Failed to write temporary hosts file: {}", e))?;
+    #[cfg(target_os = "macos")]
+    {
+        if crate::helper::try_write_hosts_via_helper(&updated).is_ok() {
+            return Ok(());
+        }
+        let temp_file = std::env::temp_dir().join(format!(
+            "lockbox-hosts-{}.tmp",
+            rand::random::<u64>()
+        ));
+        fs::write(&temp_file, &updated)
+            .map_err(|e| format!("Failed to write temporary hosts file: {}", e))?;
+        let result = apply_privileged(&temp_file, &hosts_path);
+        let _ = fs::remove_file(&temp_file);
+        return result;
+    }
 
-    let result = apply_privileged(&temp_file, &hosts_path);
-    let _ = fs::remove_file(&temp_file);
-    result
+    #[cfg(not(target_os = "macos"))]
+    {
+        let temp_file = std::env::temp_dir().join(format!(
+            "lockbox-hosts-{}.tmp",
+            rand::random::<u64>()
+        ));
+        fs::write(&temp_file, updated)
+            .map_err(|e| format!("Failed to write temporary hosts file: {}", e))?;
+
+        let result = apply_privileged(&temp_file, &hosts_path);
+        let _ = fs::remove_file(&temp_file);
+        result
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn apply_privileged(temp_file: &PathBuf, hosts_path: &PathBuf) -> Result<(), String> {
-    let temp_str = shell_escape(&temp_file.to_string_lossy());
-    let hosts_str = shell_escape(&hosts_path.to_string_lossy());
-    let shell_cmd = format!(
-        "cp {} {} && chmod 644 {} && dscacheutil -flushcache && killall -HUP mDNSResponder",
-        temp_str, hosts_str, hosts_str
+    // The elevated run doubles as the one-time helper install/refresh: it
+    // copies this binary to /Library/PrivilegedHelperTools and bootstraps the
+    // LaunchDaemon, then performs the requested hosts update.
+    let shell_cmd = crate::helper::elevated_install_and_write_script(
+        &temp_file.to_string_lossy(),
+        &hosts_path.to_string_lossy(),
     );
     let applescript = format!(
         "do shell script \"{}\" with administrator privileges",
@@ -285,7 +311,7 @@ fn apply_privileged(temp_file: &PathBuf, hosts_path: &PathBuf) -> Result<(), Str
 }
 
 #[cfg(not(target_os = "windows"))]
-fn shell_escape(val: &str) -> String {
+pub(crate) fn shell_escape(val: &str) -> String {
     format!("'{}'", val.replace('\'', "'\\''"))
 }
 
