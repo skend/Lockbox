@@ -214,12 +214,15 @@ impl BlockerStore {
     /// watcher doesn't race the caller, and must be reverted via
     /// `cancel_break_start` if the lift fails.
     pub fn begin_break(&mut self, now: i64) -> Result<i64, String> {
-        if !self.config.is_password_enabled {
-            return Err("Daily breaks are available when password protection is enabled.".to_string());
-        }
         if self.config.breaks_per_day == 0 || self.config.break_minutes == 0 {
             return Err(
-                "Daily breaks aren't configured. Unlock settings to set them up.".to_string(),
+                "Daily breaks aren't configured. Set them up in the Daily Breaks section."
+                    .to_string(),
+            );
+        }
+        if !self.applied_blocking_enabled {
+            return Err(
+                "Blocking is paused. Turn blocking on before starting a break.".to_string(),
             );
         }
         if self.is_break_active_at(now) {
@@ -591,10 +594,10 @@ mod tests {
     }
 
     #[test]
-    fn break_requires_password_and_configuration() {
+    fn break_works_without_password_but_needs_configuration() {
         let mut store = BlockerStore {
             config: PersistedConfig::default(),
-            applied_domains: vec![],
+            applied_domains: vec!["reddit.com".into()],
             applied_apps: vec![],
             applied_blocking_enabled: true,
             applied_force_safe_search: false,
@@ -603,14 +606,41 @@ mod tests {
             config_path: PathBuf::from("/tmp/lockbox-break-test2.json"),
         };
 
-        // Disabled by default (no password, no configuration).
+        // Unconfigured by default: starting fails and consumes nothing.
         assert!(store.begin_break(now_ms()).is_err());
         assert_eq!(store.breaks_left(), 0);
 
-        // Enabled but not configured.
-        store.config.is_password_enabled = true;
+        // No password needed: once configured, breaks work standalone.
         store.config.breaks_per_day = 3;
+        store.config.break_minutes = 10;
+        store
+            .begin_break(now_ms())
+            .expect("break should work without password protection");
+        assert_eq!(store.breaks_left(), 2);
+    }
+
+    #[test]
+    fn break_cannot_start_while_blocking_is_paused() {
+        let mut store = BlockerStore {
+            config: PersistedConfig {
+                breaks_per_day: 2,
+                break_minutes: 10,
+                ..PersistedConfig::default()
+            },
+            applied_domains: vec![],
+            applied_apps: vec![],
+            applied_blocking_enabled: false,
+            applied_force_safe_search: false,
+            is_unlocked: true,
+            break_lift_applied: false,
+            config_path: PathBuf::from("/tmp/lockbox-break-test5.json"),
+        };
+
+        // A break is meaningless while blocking is paused; it must not
+        // silently consume one of today's windows.
         assert!(store.begin_break(now_ms()).is_err());
+        assert!(!store.is_break_active());
+        assert_eq!(store.breaks_left(), 2);
     }
 
     #[test]
