@@ -707,9 +707,13 @@ export default function App() {
         <div>
           <h2>Daily Breaks</h2>
           <p className="hint">
-            {canEdit
-              ? "On-demand windows that lift blocking for a few minutes. Starting one uses it, even if you end it early."
-              : `Configured for ${state.breaksPerDay} × ${state.breakMinutes} min per day. Starting one uses it, even if you end it early.`}
+            {state.breaksPerDay === 0
+              ? canEdit
+                ? "On-demand windows that lift blocking for a few minutes. Enter how many per day and how long each lasts, then Save."
+                : "Not set up yet. Unlock settings to configure your daily break windows."
+              : canEdit
+                ? "On-demand windows that lift blocking for a few minutes. Starting one uses it, even if you end it early."
+                : `Configured for ${state.breaksPerDay} × ${state.breakMinutes} min per day. Starting one uses it, even if you end it early.`}
           </p>
         </div>
         {state.breakActive ? (
@@ -764,24 +768,34 @@ export default function App() {
                 </button>
               </>
             )}
-            <button
-              className="btn btn-primary"
-              disabled={busy || state.breaksLeft <= 0}
-              title={
-                state.breaksLeft <= 0
-                  ? state.breaksPerDay <= 0
-                    ? "Daily breaks aren't configured."
-                    : "No breaks left today. Your quota resets at midnight."
-                  : undefined
-              }
-              onClick={handleStartBreak}
-            >
-              {state.breaksPerDay <= 0
-                ? "Breaks not set up"
-                : state.breaksLeft > 0
-                  ? `Start ${state.breakMinutes}-min break (${state.breaksLeft} left)`
-                  : "No breaks left today"}
-            </button>
+            {!canEdit && state.breaksPerDay <= 0 ? (
+              <button
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => setModalMode("unlock")}
+              >
+                Unlock to set up
+              </button>
+            ) : (
+              <button
+                className="btn btn-primary"
+                disabled={busy || state.breaksLeft <= 0}
+                title={
+                  state.breaksLeft <= 0
+                    ? state.breaksPerDay <= 0
+                      ? "Daily breaks aren't configured."
+                      : "No breaks left today. Your quota resets at midnight."
+                    : undefined
+                }
+                onClick={handleStartBreak}
+              >
+                {state.breaksPerDay <= 0
+                  ? "Breaks not set up"
+                  : state.breaksLeft > 0
+                    ? `Start ${state.breakMinutes}-min break (${state.breaksLeft} left)`
+                    : "No breaks left today"}
+              </button>
+            )}
           </div>
         )}
       </section>
