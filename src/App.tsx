@@ -67,6 +67,7 @@ export default function App() {
   const [breakTimesInput, setBreakTimesInput] = useState("");
   const [breakMinutesInput, setBreakMinutesInput] = useState("");
   const [, setBreakTick] = useState(0);
+  const lastFetchedDateRef = useRef("");
 
   const canEdit = !state.isPasswordEnabled || state.isUnlocked;
 
@@ -101,6 +102,7 @@ export default function App() {
   useEffect(() => {
     invoke<BlockerState>("get_state")
       .then((loaded) => {
+        lastFetchedDateRef.current = new Date().toDateString();
         setState(loaded);
         if (loaded.autoUpdateEnabled && !didAutoCheckRef.current) {
           didAutoCheckRef.current = true;
@@ -109,6 +111,30 @@ export default function App() {
       })
       .catch((err) => setError(String(err)));
   }, [checkForUpdates]);
+
+  // The daily break quota rolls over at midnight, but the backend only
+  // recomputes on request. Refetch when the local date changes (app left
+  // open overnight) or the window regains focus, so the quota display
+  // never goes stale.
+  const refreshState = useCallback(() => {
+    lastFetchedDateRef.current = new Date().toDateString();
+    invoke<BlockerState>("get_state")
+      .then(setState)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (new Date().toDateString() !== lastFetchedDateRef.current) {
+        refreshState();
+      }
+    }, 30_000);
+    window.addEventListener("focus", refreshState);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", refreshState);
+    };
+  }, [refreshState]);
 
   // Keep break setting inputs in sync with the backend state.
   useEffect(() => {
@@ -123,6 +149,7 @@ export default function App() {
   useEffect(() => {
     if (!state.breakActive) return;
     const id = setInterval(() => {
+      lastFetchedDateRef.current = new Date().toDateString();
       setBreakTick((t) => t + 1);
       invoke<BlockerState>("get_state")
         .then(setState)

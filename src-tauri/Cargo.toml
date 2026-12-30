@@ -1,6 +1,6 @@
 [package]
 name = "lockbox"
-version = "0.2.5"
+version = "0.2.6"
 description = "Cross-platform website and app blocker with password-protected settings"
 authors = ["Lockbox Contributors"]
 license = "MIT"
